@@ -130,15 +130,8 @@ class YandexCookieJar(cookies: List<PersistentCookie>): CookieJar {
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        val cookiesToSend = mutableListOf<Cookie>()
-        for (cookie in storage){
-            if (cookie.expiresAt < System.currentTimeMillis()) {
-                storage.remove(cookie)
-            } else if (cookie.matches(url)){
-                cookiesToSend.add(cookie)
-            }
-        }
-        return cookiesToSend
+        storage.removeAll { it.expiresAt < System.currentTimeMillis() }
+        return storage.filter { it.matches(url) }
     }
     fun getYandexCookiesString(): String {
         var data = ""
