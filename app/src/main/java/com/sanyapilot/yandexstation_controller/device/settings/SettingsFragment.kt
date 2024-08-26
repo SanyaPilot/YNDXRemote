@@ -114,7 +114,7 @@ class SettingsFragment : Fragment() {
         return ComposeView(requireContext()).apply {
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setContent {
-                AppTheme(context = this@SettingsFragment.context) {
+                AppTheme {
                     Surface {
                         SettingsLayout(viewModel, deviceConfig)
                     }
