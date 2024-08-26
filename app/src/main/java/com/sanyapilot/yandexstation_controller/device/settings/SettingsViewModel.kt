@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import com.sanyapilot.yandexstation_controller.api.ConfigUpdateResponse
 import com.sanyapilot.yandexstation_controller.api.DNDModeConfig
+import com.sanyapilot.yandexstation_controller.api.DNDModePlatSettings
 import com.sanyapilot.yandexstation_controller.api.DeviceConfig
 import com.sanyapilot.yandexstation_controller.api.EqualizerBandConfig
 import com.sanyapilot.yandexstation_controller.api.EqualizerConfig
@@ -97,6 +98,7 @@ class SettingsViewModel(
     private val _dndEnabled = MutableStateFlow(false)
     private val _dndStartValue = MutableStateFlow(DNDTime(23, 0))
     private val _dndStopValue = MutableStateFlow(DNDTime(9, 0))
+    private val _dndShowClock = MutableStateFlow(false)
     private val _visPresetName = MutableStateFlow("pads")
     private val _visRandomEnabled = MutableStateFlow(true)
     private val _clockType = MutableStateFlow("middle")
@@ -133,6 +135,8 @@ class SettingsViewModel(
         get() = _dndStartValue
     val dndStopValue: StateFlow<DNDTime>
         get() = _dndStopValue
+    val dndShowClock: StateFlow<Boolean>
+        get() = _dndShowClock
     val visPresetName: StateFlow<String>
         get() = _visPresetName
     val visRandomEnabled: StateFlow<Boolean>
@@ -199,6 +203,10 @@ class SettingsViewModel(
             val stop = dndConfig.ends.slice(0..4).split(":")
             _dndStartValue.value = DNDTime(start[0].toInt(), start[1].toInt())
             _dndStopValue.value = DNDTime(stop[0].toInt(), stop[1].toInt())
+
+            if (deviceConfig.ledConfig?.clockTypes != null && dndConfig.platformSettings?.showClock != null) {
+                _dndShowClock.value = dndConfig.platformSettings.showClock!!
+            }
         }
 
         // Specific for devices with a LED screen
@@ -369,11 +377,15 @@ class SettingsViewModel(
                      start.minute.toString().padStart(2, '0') + ":00" + suffix,
             ends = stop.hour.toString().padStart(2, '0') + ":" +
                    stop.minute.toString().padStart(2, '0') + ":00" + suffix,
+            platformSettings = DNDModePlatSettings(
+                showClock = if (deviceConfig.ledConfig?.clockTypes != null)
+                    _dndShowClock.value else null
+            )
         )
     }
     fun toggleDND() {
         thread {
-            if (outPayload.dndMode == null) {
+            if (outPayload.dndMode == null || outPayload.dndMode?.platformSettings == null) {
                 outPayload.dndMode = genDNDPayload()
             }
             outPayload.dndMode!!.enabled = !outPayload.dndMode!!.enabled
@@ -397,6 +409,20 @@ class SettingsViewModel(
             if (res.ok) {
                 _dndStartValue.value = startDNDTime
                 _dndStopValue.value = stopDNDTime
+            } else {
+                _netStatus.value = NetStatus(false, res.error)
+            }
+        }
+    }
+    fun toggleDNDClock() {
+        thread {
+            if (outPayload.dndMode?.platformSettings == null) {
+                outPayload.dndMode = genDNDPayload()
+            }
+            outPayload.dndMode!!.platformSettings!!.showClock = !outPayload.dndMode!!.platformSettings!!.showClock!!
+            val res = sendPayload()
+            if (res.ok) {
+                _dndShowClock.value = !_dndShowClock.value
             } else {
                 _netStatus.value = NetStatus(false, res.error)
             }

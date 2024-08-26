@@ -334,6 +334,15 @@ fun SettingsLayout(
                         },
                         modifier = Modifier.clickable { dndStopTimeOpened.value = true }
                     )
+                    // LED clock during DND
+                    if (config.ledConfig?.clockTypes != null) {
+                        val dndShowClock by viewModel.dndShowClock.collectAsState()
+                        ListItem(
+                            headlineContent = { Text(stringResource(R.string.dndClockLabel)) },
+                            trailingContent = { Switch(checked = dndShowClock, onCheckedChange = { viewModel.toggleDNDClock() }) },
+                            modifier = Modifier.clickable { viewModel.toggleDNDClock() }
+                        )
+                    }
                 }
             }
 

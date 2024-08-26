@@ -146,7 +146,12 @@ data class DNDModeConfig(
     var enabled: Boolean,
     var starts: String,
     var ends: String,
-    val platformSettings: Map<String, String> = mapOf()
+    val platformSettings: DNDModePlatSettings? = null
+)
+
+@Serializable
+data class DNDModePlatSettings(
+    var showClock: Boolean? = null
 )
 
 @Serializable
