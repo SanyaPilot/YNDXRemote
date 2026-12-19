@@ -24,54 +24,79 @@
         android:layout_height="0dp"
         android:layout_marginStart="16dp"
         android:adjustViewBounds="true"
+        android:importantForAccessibility="no"
         app:layout_constraintBottom_toBottomOf="@+id/loginHelloText"
         app:layout_constraintStart_toEndOf="@+id/loginHelloText"
         app:layout_constraintTop_toTopOf="@+id/loginHelloText"
         app:srcCompat="@drawable/hand_wave_emoji" />
 
-    <androidx.fragment.app.FragmentContainerView
-        android:id="@+id/loginFlowContainer"
-        android:name="androidx.navigation.fragment.NavHostFragment"
+    <TextView
+        android:id="@+id/loginDescription"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="24dp"
+        android:layout_marginTop="12dp"
+        android:text="@string/loginDescription"
+        android:textAppearance="?attr/textAppearanceTitleMedium"
+        android:textColor="?attr/colorOnSurfaceVariant"
+        app:layout_constraintTop_toBottomOf="@id/loginHelloText"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent" />
+
+    <ImageView
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginStart="24dp"
-        android:layout_marginTop="8dp"
-        android:layout_marginEnd="24dp"
-        android:layout_marginBottom="8dp"
-        app:defaultNavHost="true"
-        app:layout_constraintBottom_toTopOf="@+id/authFAQButton"
-        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_margin="32dp"
+        android:importantForAccessibility="no"
+        android:scaleType="fitCenter"
+        app:srcCompat="@drawable/station_gears"
+        app:layout_constraintTop_toBottomOf="@id/loginDescription"
+        app:layout_constraintBottom_toTopOf="@+id/loginYandexButton"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@+id/loginHelloText"
-        app:navGraph="@navigation/login_graph" />
+        app:layout_constraintEnd_toEndOf="parent" />
 
-    <Button
-        android:id="@+id/authFAQButton"
-        style="@style/IconButtonWithTextOutline"
-        android:layout_width="wrap_content"
+    <com.google.android.material.button.MaterialButton
+        android:id="@id/loginYandexButton"
+        style="@style/Widget.Material3.Button"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:minHeight="64dp"
+        android:layout_marginHorizontal="24dp"
+        android:layout_marginBottom="12dp"
+        android:text="@string/signInYandex"
+        android:textAllCaps="false"
+        android:textSize="16sp"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintBottom_toTopOf="@+id/githubButton" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@id/githubButton"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="24dp"
-        android:layout_marginBottom="16dp"
-        android:text="@string/authFAQ"
-        app:icon="@drawable/round_question_mark_24"
+        android:layout_marginEnd="6dp"
+        android:layout_marginBottom="20dp"
+        android:text="@string/github"
+        app:icon="@drawable/link_24"
+        app:iconGravity="textStart"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toStartOf="@+id/telegramButton"
-        app:layout_constraintHorizontal_bias="0.5"
-        app:layout_constraintHorizontal_chainStyle="spread_inside"
         app:layout_constraintStart_toStartOf="parent" />
 
-    <Button
-        android:id="@+id/telegramButton"
-        style="@style/IconButtonWithTextOutline"
-        android:layout_width="wrap_content"
+    <com.google.android.material.button.MaterialButton
+        android:id="@id/telegramButton"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
         android:layout_marginEnd="24dp"
-        android:layout_marginBottom="16dp"
         android:text="@string/telegram"
         app:icon="@drawable/telegram"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:iconGravity="textStart"
+        app:layout_constraintBottom_toBottomOf="@id/githubButton"
         app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintHorizontal_bias="0.5"
-        app:layout_constraintStart_toEndOf="@+id/authFAQButton" />
+        app:layout_constraintStart_toEndOf="@id/githubButton" />
 
 </androidx.constraintlayout.widget.ConstraintLayout>

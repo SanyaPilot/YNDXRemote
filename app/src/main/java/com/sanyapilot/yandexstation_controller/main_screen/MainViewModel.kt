@@ -14,7 +14,7 @@ class MainViewModel : ViewModel() {
         thread {
             val userData = UserData.getUserData()
             userName.postValue(userData.displayName.name)
-            userAvatar.postValue("https://avatars.mds.yandex.net/get-yapic/${userData.displayName.default_avatar}/islands-200")
+            userData.displayName.default_avatar?.let { userAvatar.postValue("https://avatars.mds.yandex.net/get-yapic/$it/islands-200") }
         }
     }
     fun getUserName(): LiveData<String> {
@@ -24,7 +24,7 @@ class MainViewModel : ViewModel() {
         return userAvatar
     }
     fun isLoggedIn(): Boolean {
-        return if (loggedIn.value != null) loggedIn.value!! else false
+        return loggedIn.value == true
     }
     fun setLoggedIn(value: Boolean) {
         loggedIn.value = value

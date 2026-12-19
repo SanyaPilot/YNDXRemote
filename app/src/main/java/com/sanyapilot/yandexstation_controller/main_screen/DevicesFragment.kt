@@ -12,7 +12,10 @@ import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.sanyapilot.yandexstation_controller.R
 import com.sanyapilot.yandexstation_controller.api.QuasarClient
-import kotlin.concurrent.thread
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class DevicesFragment : Fragment() {
     private lateinit var recycler: RecyclerView
@@ -31,31 +34,34 @@ class DevicesFragment : Fragment() {
 
         val swipeRefresh = view.findViewById<SwipeRefreshLayout>(R.id.swiperefresh)
         swipeRefresh.setOnRefreshListener {
-            updateDeviceList(true)
-            swipeRefresh.isRefreshing = false
+            val main = requireActivity() as MainActivity
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    if (withContext(Dispatchers.IO) { main.fetchDevices() }) updateDeviceList()
+                } finally {
+                    swipeRefresh.isRefreshing = false
+                }
+            }
         }
     }
+
     override fun onStart() {
         super.onStart()
-        updateDeviceList(false)
+        updateDeviceList()
     }
-    private fun updateDeviceList(fetch: Boolean) {
-        val activity = requireActivity() as MainActivity
 
-        if (fetch)
-            thread(start = true) { activity.fetchDevices() }
+    override fun onDestroyView() {
+        recycler.adapter = null
+        super.onDestroyView()
+    }
 
+    private fun updateDeviceList() {
         val devices = QuasarClient.getDevices()
-        if (devices.isEmpty()) {
-            val noDevicesImage = requireView().findViewById<ImageView>(R.id.noDevicesImage)
-            val noDevicesText = requireView().findViewById<TextView>(R.id.noDevicesText)
-
-            noDevicesImage.visibility = View.VISIBLE
-            noDevicesText.visibility = View.VISIBLE
-            recycler.visibility = View.GONE
-        } else {
-            recycler.layoutManager = LinearLayoutManager(requireView().context)
-            recycler.adapter = DevicesRecyclerAdapter(requireActivity(), devices)
-        }
+        val empty = if (devices.isEmpty()) View.VISIBLE else View.GONE
+        requireView().findViewById<ImageView>(R.id.noDevicesImage).visibility = empty
+        requireView().findViewById<TextView>(R.id.noDevicesText).visibility = empty
+        recycler.visibility = if (devices.isEmpty()) View.GONE else View.VISIBLE
+        recycler.layoutManager = LinearLayoutManager(requireContext())
+        recycler.adapter = DevicesRecyclerAdapter(requireActivity(), devices)
     }
 }

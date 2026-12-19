@@ -27,8 +27,12 @@ object UserData {
     fun getUserData(): Account {
         val result = Session.get("https://api.passport.yandex.ru/all_accounts")
         if (!result.ok || result.response == null) {
+            result.response?.close()
             return Account(DisplayName())
         }
-        return json.decodeFromString<Accounts>(result.response.body.string()).accounts[0]
+        return result.response.use { response ->
+            runCatching { json.decodeFromString<Accounts>(response.body.string()).accounts.firstOrNull() }
+                .getOrNull() ?: Account(DisplayName())
+        }
     }
 }

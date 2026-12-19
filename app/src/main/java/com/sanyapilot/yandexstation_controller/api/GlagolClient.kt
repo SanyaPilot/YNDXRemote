@@ -12,13 +12,12 @@ import kotlinx.serialization.json.Json
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
-import org.json.JSONObject
 import java.util.UUID
-import java.util.concurrent.locks.ReentrantLock
+import java.util.ArrayDeque
 import kotlin.concurrent.thread
 
 enum class GlagolErrors {
-    DEVICE_NOT_DISCOVERED
+    DEVICE_NOT_DISCOVERED, TOKEN_ERROR, CONNECTION_ERROR
 }
 
 data class GlagolResponse(
@@ -26,10 +25,6 @@ data class GlagolResponse(
     val errorId: GlagolErrors? = null
 )
 
-@Serializable
-data class TokenResponse(
-    val token: String
-)
 
 @Serializable
 data class GlagolMessage(
@@ -46,40 +41,40 @@ data class StationResponse(
 
 @Serializable
 data class StationState(
-    val aliceState: String,
-    val canStop: Boolean,
+    val aliceState: String = "",
+    val canStop: Boolean = false,
     val playerState: PlayerState? = null,
-    val playing: Boolean,
-    val volume: Float
+    val playing: Boolean = false,
+    val volume: Float = 0f
 )
 
 @Serializable
 data class PlayerState(
-    val duration: Float,
-    val entityInfo: EntityInfo,
+    val duration: Float = 0f,
+    val entityInfo: EntityInfo = EntityInfo(),
     val extra: PlayerExtra? = null,
-    val hasNext: Boolean,
-    val hasPause: Boolean,
-    val hasPlay: Boolean,
-    val hasPrev: Boolean,
-    val hasProgressBar: Boolean,
-    val playlistId: String,
-    val playlistType: String,
-    val progress: Float,
+    val hasNext: Boolean = false,
+    val hasPause: Boolean = false,
+    val hasPlay: Boolean = false,
+    val hasPrev: Boolean = false,
+    val hasProgressBar: Boolean = false,
+    val playlistId: String = "",
+    val playlistType: String = "",
+    val progress: Float = 0f,
     val showPlayer: Boolean? = null,
-    val subtitle: String,
-    val title: String,
-    val type: String
+    val subtitle: String = "",
+    val title: String = "",
+    val type: String = ""
 )
 
 @Serializable
 data class EntityInfo(
-    val id: String,
+    val id: String = "",
     val next: GenericTrack? = null,
     val prev: GenericTrack? = null,
     val repeatMode: String? = null,
     val shuffled: Boolean? = null,
-    val type: String
+    val type: String = ""
 )
 
 @Serializable
@@ -89,8 +84,8 @@ data class PlayerExtra(
 
 @Serializable
 data class GenericTrack(
-    val id: String,
-    val type: String
+    val id: String = "",
+    val type: String = ""
 )
 
 @Serializable
@@ -136,7 +131,7 @@ data class FormSlot(
 
 // Glagol local communication protocol
 
-val QUASAR_BACKEND_URL = "https://quasar.yandex.ru"
+
 class GlagolClient(private val speaker: Speaker) : WebSocketListener() {
     companion object {
         private const val TAG = "GlagolClient"
@@ -144,7 +139,7 @@ class GlagolClient(private val speaker: Speaker) : WebSocketListener() {
 
     private var localDevice: LocalDevice? = null
     private var token: String? = null
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
     private lateinit var ws: WebSocket
     private lateinit var listener: (data: StationState) -> Unit
     private var closedListener: ((Speaker) -> Unit)? = null
@@ -155,29 +150,26 @@ class GlagolClient(private val speaker: Speaker) : WebSocketListener() {
         if (localDevice == null)
             return GlagolResponse(false, GlagolErrors.DEVICE_NOT_DISCOVERED)
 
-        // Get device token
-        val response = Session.get("$QUASAR_BACKEND_URL/glagol/token?device_id=${speaker.id}&platform=${speaker.platform}")
-        val parsed = json.decodeFromString<TokenResponse>(response.response!!.body.string())
-        token = parsed.token
-        Log.d(TAG, "Got token $token")
-
-        try {
-            Session.wsConnect("wss://${localDevice!!.host}:${localDevice!!.port}", this)
-        } catch (e: Exception) {
-            Log.e(TAG, "Error at connecting to the websocket!", e)
-            failureListener?.let { it(speaker) }
-        }
-
+        token = Session.glagolToken(speaker) ?: return GlagolResponse(false, GlagolErrors.TOKEN_ERROR)
         listener = func
+        val device = localDevice ?: return GlagolResponse(false, GlagolErrors.DEVICE_NOT_DISCOVERED)
+        try {
+            ws = Session.wsConnect(device, this)
+        } catch (_: java.net.UnknownHostException) {
+            return GlagolResponse(false, GlagolErrors.CONNECTION_ERROR)
+        } catch (_: IllegalArgumentException) {
+            return GlagolResponse(false, GlagolErrors.CONNECTION_ERROR)
+        }
 
         return GlagolResponse(true)
     }
 
     fun stop() {
-        ws.close(1000, null)
+        if (this::ws.isInitialized) ws.close(1000, null)
     }
 
     fun send(payload: GlagolPayload) {
+        if (!this::ws.isInitialized || token == null) return
         thread(start = true) {
             val message = GlagolMessage(
                 conversationToken = token!!,
@@ -188,7 +180,7 @@ class GlagolClient(private val speaker: Speaker) : WebSocketListener() {
             val encoded = json.encodeToString(message)
             ws.send(encoded)
             Log.d(TAG, "SENT MESSAGE")
-            Log.d(TAG, encoded)
+
         }
     }
 
@@ -215,17 +207,15 @@ class GlagolClient(private val speaker: Speaker) : WebSocketListener() {
         )
         val payload = json.encodeToString(message)
         ws.send(payload)
-        Log.d(TAG, "Sent test msg! $payload")
+
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
         Log.d(TAG, "RECEIVED MESSAGE")
-        Log.d(TAG, JSONObject(text).getJSONObject("state").toString())
         try {
             listener(json.decodeFromString<StationResponse>(text).state)
         } catch (e: SerializationException) {
             Log.e(TAG, "Station throws invalid response!")
-            e.printStackTrace()
         }
     }
 
@@ -236,7 +226,7 @@ class GlagolClient(private val speaker: Speaker) : WebSocketListener() {
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-        Log.d(TAG, "SOCKET CLOSING...")
+        webSocket.close(1000, null)
         closedListener?.let { it(speaker) }
     }
 }
@@ -259,12 +249,13 @@ class StationSearcher constructor(
     companion object {
         private const val SERVICE_TYPE = "_yandexio._tcp"
         private const val TAG = "StationNSD"
-        private val lock = ReentrantLock()
+
     }
 
     private var isSearching = false
     private var multicastLock: WifiManager.MulticastLock? = null
 
+    @Synchronized
     fun beginSearch() {
         if (isSearching) {
             return
@@ -289,6 +280,7 @@ class StationSearcher constructor(
         }
     }
 
+    @Synchronized
     fun stopSearch() {
         if (!isSearching) {
             return
@@ -296,10 +288,12 @@ class StationSearcher constructor(
         isSearching = false
         try {
             nsdManager.stopServiceDiscovery(this)
-            multicastLock?.release()
-            multicastLock = null
         } catch (e: Exception) {
             Log.e(TAG, "Issue stopping discovery", e)
+        } finally {
+            pending.clear()
+            multicastLock?.let { if (it.isHeld) it.release() }
+            multicastLock = null
         }
     }
 
@@ -308,41 +302,57 @@ class StationSearcher constructor(
         Log.d(TAG, "Service discovery started")
     }
 
-    override fun onServiceFound(foundService: NsdServiceInfo) {
-        Log.i(TAG, "Service discovery found: $foundService")
-        lock.lock()
-        Thread.sleep(100) // Чтобы просралось
-        nsdManager.resolveService(
-            foundService,
-            object : NsdManager.ResolveListener {
-                override fun onResolveFailed(failedService: NsdServiceInfo?, errorCode: Int) {
-                    // discoveryView.onScanError()
-                    Log.w(TAG, "Failed to resolve service: $failedService, error: $errorCode")
-                    lock.unlock()
-                    // Жуткий костыль ALERT!
-                    this@StationSearcher.onServiceFound(failedService!!)
-                }
+    private val pending = ArrayDeque<NsdServiceInfo>()
+    private val resolved = mutableMapOf<String, String>()
+    private var resolving = false
 
-                override fun onServiceResolved(resolvedService: NsdServiceInfo?) {
-                    Log.i(TAG, "Service resolved: $resolvedService")
-                    resolvedService?.let {
-                        mDNSWorker.addDevice(LocalDevice(
-                            uuid = String(it.attributes["deviceId"]!!),
-                            host = it.host.hostAddress!!,
-                            port = it.port
-                        ))
-                    }
-                    lock.unlock()
-                }
-            }
-        )
+    @Synchronized
+    override fun onServiceFound(foundService: NsdServiceInfo) {
+        if (!isSearching) return
+        pending.addLast(foundService)
+        resolveNext()
     }
 
+    @Synchronized
+    private fun resolveNext() {
+        if (resolving) return
+        val service = pending.pollFirst() ?: return
+        resolving = true
+        try {
+            nsdManager.resolveService(service, object : NsdManager.ResolveListener {
+                override fun onResolveFailed(info: NsdServiceInfo?, code: Int) {
+                    Log.w(TAG, "NSD resolve failed: $code")
+                    finishResolve(null)
+                }
+
+                override fun onServiceResolved(info: NsdServiceInfo?) = finishResolve(info)
+            })
+        } catch (_: IllegalArgumentException) {
+            finishResolve(null)
+        }
+    }
+
+    @Synchronized
+    private fun finishResolve(info: NsdServiceInfo?) {
+        try {
+            if (!isSearching) return
+            val id = info?.attributes?.entries?.firstOrNull { it.key.equals("deviceId", true) }
+                ?.value?.toString(Charsets.UTF_8) ?: return
+            val host = info.host?.hostAddress ?: return
+            if (id.isBlank() || info.port !in 1..65535) return
+            resolved[info.serviceName] = id
+            mDNSWorker.addDevice(LocalDevice(id, host, info.port))
+        } finally {
+            resolving = false
+            resolveNext()
+        }
+    }
+
+    @Synchronized
     override fun onServiceLost(service: NsdServiceInfo) {
-        // When the network service is no longer available.
-        // Internal bookkeeping code goes here.
-        Log.i(TAG, "service lost: $service")
-        mDNSWorker.removeDevice(service.serviceName.split('-')[1])
+        pending.removeAll { it.serviceName == service.serviceName }
+        val id = resolved.remove(service.serviceName) ?: return
+        if (id !in resolved.values) mDNSWorker.removeDevice(id)
     }
 
     override fun onDiscoveryStopped(serviceType: String) {
@@ -361,16 +371,24 @@ class StationSearcher constructor(
 }
 
 object mDNSWorker {
-    private val devices = mutableListOf<LocalDevice>()
-    private val listeners = mutableMapOf<String, () -> Unit>()
-    private val lostListeners = mutableMapOf<String, () -> Unit>()
+    private val devices = java.util.concurrent.ConcurrentHashMap<String, LocalDevice>()
+    private val listeners = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
+    private val lostListeners = java.util.concurrent.ConcurrentHashMap<String, () -> Unit>()
     private lateinit var helper: StationSearcher
 
+    @Synchronized
     fun init(context: Context) {
-        helper = StationSearcher(context)
+        if (!isReady()) helper = StationSearcher(context.applicationContext)
     }
+    fun reset() {
+        stop()
+        devices.clear()
+        listeners.clear()
+        lostListeners.clear()
+    }
+
     fun stop() {
-        helper.stopSearch()
+        if (isReady()) helper.stopSearch()
     }
     fun start() {
         helper.beginSearch()
@@ -395,31 +413,13 @@ object mDNSWorker {
         removeOnLostListener(uuid)
     }
     fun addDevice(device: LocalDevice) {
-        devices.add(device)
-        listeners[device.uuid]?.let { it() }
+        if (devices.put(device.uuid, device) != device) listeners[device.uuid]?.invoke()
     }
+
     fun removeDevice(uuid: String, callListener: Boolean = true) {
-        for (device in devices) {
-            if (device.uuid == uuid) {
-                devices.remove(device)
-                if (callListener)
-                    lostListeners[uuid]?.let { it() }
-                return
-            }
-        }
+        if (devices.remove(uuid) != null && callListener) lostListeners[uuid]?.invoke()
     }
-    fun getDevice(uuid: String): LocalDevice? {
-        for (device in devices) {
-            if (device.uuid == uuid)
-                return device
-        }
-        return null
-    }
-    fun deviceExists(uuid: String): Boolean {
-        for (device in devices) {
-            if (device.uuid == uuid)
-                return true
-        }
-        return false
-    }
+
+    fun getDevice(uuid: String): LocalDevice? = devices[uuid]
+    fun deviceExists(uuid: String): Boolean = devices.containsKey(uuid)
 }

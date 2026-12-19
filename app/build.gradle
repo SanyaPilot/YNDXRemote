@@ -80,7 +80,6 @@ dependencies {
     implementation 'com.squareup.okhttp3:okhttp:5.0.0-alpha.11'
     implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.6.0'
     implementation 'io.coil-kt:coil:2.5.0'
-    implementation 'io.coil-kt:coil-svg:2.5.0'
     implementation 'androidx.mediarouter:mediarouter:1.6.0'
     androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
 
@@ -114,6 +113,4 @@ dependencies {
     // Preferences
     implementation "androidx.preference:preference-ktx:1.2.1"
 
-    // QR code scanning
-    implementation 'com.google.mlkit:barcode-scanning:17.2.0'
 }

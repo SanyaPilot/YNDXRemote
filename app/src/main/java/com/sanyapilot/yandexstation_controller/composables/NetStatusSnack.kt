@@ -16,9 +16,10 @@ fun NetStatusSnack(
     snackbarHostState: SnackbarHostState
 ) {
     if (!netStatus.ok) {
-        LaunchedEffect(snackbarHostState) {
+        LaunchedEffect(snackbarHostState, netStatus) {
             snackbarHostState.showSnackbar(
                 message = when(netStatus.error) {
+                    SettingsErrors.INVALID_CONFIG_VERSION -> context.getString(R.string.configChanged)
                     SettingsErrors.NOT_LINKED -> context.resources.getString(R.string.deviceNotLinked)
                     SettingsErrors.UNAUTHORIZED -> context.resources.getString(R.string.unauthorizedError)
                     SettingsErrors.NO_INTERNET -> context.resources.getString(R.string.errorNoInternet)

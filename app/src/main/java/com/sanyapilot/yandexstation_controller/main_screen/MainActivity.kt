@@ -133,16 +133,6 @@ class MainActivity : AppCompatActivity() {
         if (!viewModel.isLoggedIn()) doNetwork()
     }
 
-    override fun onRestart() {
-        // Handle cookie update after returning from LoginActivity
-        super.onRestart()
-        if (!viewModel.isLoggedIn()) {
-            doNetwork()
-        } else {
-            viewModel.setLoggedIn(true)
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         if (mDNSWorker.isReady())
@@ -150,36 +140,23 @@ class MainActivity : AppCompatActivity() {
     }
     fun fetchDevices() : Boolean {
         val result = QuasarClient.fetchDevices()
-        if (!result.ok) {
-            if (result.errorId == Errors.TIMEOUT) {
-                Log.d(TAG, "timeout")
-                runOnUiThread {
-                    Snackbar.make(
-                        findViewById(R.id.mainLayout), getString(R.string.errorNoInternet),
-                        Snackbar.LENGTH_INDEFINITE
-                    ).show()
-                }
-            } else if (result.errorId == Errors.INVALID_TOKEN) {
-                Log.d(TAG, "token auth fail")
-                runOnUiThread {
-                    with (sharedPrefs.edit()) {
-                        remove("xToken")
-                        commit()
-                    }
-                    startActivity(
-                        Intent(this, LoginActivity::class.java)
-                            .putExtra(TOKEN_INVALID, true)
-                    )
-                }
-            } else if (result.errorId == Errors.INTERNAL_SERVER_ERROR) {
-                Log.d(TAG, "Internal server error!")
-                runOnUiThread {
-                    Snackbar.make(
-                        findViewById(R.id.mainLayout), getString(R.string.serverDead),
-                        Snackbar.LENGTH_LONG
-                    ).show()
-                }
+        if (!result.ok) runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (result.errorId == Errors.INVALID_TOKEN) {
+                resetAccount()
+                startActivity(Intent(this, LoginActivity::class.java).putExtra(TOKEN_INVALID, true))
+                finish()
+                return@runOnUiThread
             }
+            val message = when (result.errorId) {
+                Errors.CONNECTION_ERROR, Errors.TIMEOUT -> R.string.errorNoInternet
+                Errors.INTERNAL_SERVER_ERROR -> R.string.serverDead
+                else -> R.string.unknownError
+            }
+            progressBar.visibility = View.GONE
+            val snack = Snackbar.make(findViewById(R.id.mainLayout), message, Snackbar.LENGTH_INDEFINITE)
+            if (!viewModel.isLoggedIn()) snack.setAction(R.string.retryLoading) { doNetwork() }
+            snack.show()
         }
         return result.ok
     }
@@ -189,10 +166,11 @@ class MainActivity : AppCompatActivity() {
         loadingImage.visibility = View.VISIBLE
         // Prepare speakers
         thread(start = true) {
-            if (!fetchDevices()) {
+            if (!fetchDevices() || isFinishing || isDestroyed) {
                 return@thread
             }
             runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
                 viewModel.setLoggedIn(true)
                 progressBar.animate().apply {
                     duration = 200
@@ -239,14 +217,16 @@ class MainActivity : AppCompatActivity() {
             mDNSWorker.start()
         }
     }
-    fun logOut(view: View) {
-        // Logout action, starting LoginActivity
-        with (sharedPrefs.edit()) {
-            remove("xToken")
-            remove("cookies")
-            commit()
-        }
+    private fun resetAccount() {
         Session.clearAllCookies()
+        sharedPrefs.edit().remove("xToken").remove("cookies").apply()
+        QuasarClient.clearDevices()
+        mDNSWorker.reset()
+        stopService(Intent(this, com.sanyapilot.yandexstation_controller.service.StationControlService::class.java))
+    }
+
+    fun logOut(view: View) {
+        resetAccount()
         startActivity(Intent(this, LoginActivity::class.java))
         finish()
     }

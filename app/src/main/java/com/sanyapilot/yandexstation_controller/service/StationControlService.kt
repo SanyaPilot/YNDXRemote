@@ -27,7 +27,6 @@ import com.sanyapilot.yandexstation_controller.R
 import com.sanyapilot.yandexstation_controller.api.GlagolClient
 import com.sanyapilot.yandexstation_controller.api.GlagolPayload
 import com.sanyapilot.yandexstation_controller.api.QuasarClient
-import com.sanyapilot.yandexstation_controller.api.Session
 import com.sanyapilot.yandexstation_controller.api.Speaker
 import com.sanyapilot.yandexstation_controller.api.StationState
 import com.sanyapilot.yandexstation_controller.api.mDNSWorker
@@ -52,7 +51,7 @@ class StationControlService : MediaBrowserServiceCompat() {
     private lateinit var mediaSession: MediaSessionCompat
     private lateinit var stateBuilder: PlaybackStateCompat.Builder
     private lateinit var mediaMetadataBuilder: MediaMetadataCompat.Builder
-    private lateinit var glagolClient: GlagolClient
+    @Volatile private var glagolClient: GlagolClient? = null
     private lateinit var speaker: Speaker
     private lateinit var notificationManager: NotificationManager
     private lateinit var volumeProvider: VolumeProviderCompat
@@ -79,7 +78,7 @@ class StationControlService : MediaBrowserServiceCompat() {
         // MediaSession callbacks here
         val mediaSessionCallback = object : MediaSessionCompat.Callback() {
             override fun onPlay() {
-                glagolClient.send(GlagolPayload(command = "play"))
+                glagolClient?.send(GlagolPayload(command = "play"))
                 stateBuilder.setState(
                     PlaybackStateCompat.STATE_PLAYING,
                     mediaSession.controller.playbackState.position,
@@ -92,7 +91,7 @@ class StationControlService : MediaBrowserServiceCompat() {
             }
 
             override fun onPause() {
-                glagolClient.send(GlagolPayload(command = "stop"))
+                glagolClient?.send(GlagolPayload(command = "stop"))
                 stateBuilder.setState(
                     PlaybackStateCompat.STATE_PAUSED,
                     mediaSession.controller.playbackState.position,
@@ -108,22 +107,22 @@ class StationControlService : MediaBrowserServiceCompat() {
 
             override fun onStop() {
                 Log.d(TAG, "mediaSession onStop callback")
-                glagolClient.stop()
+                glagolClient?.stop()
             }
 
             override fun onSkipToNext() {
-                glagolClient.send(GlagolPayload(command = "next"))
+                glagolClient?.send(GlagolPayload(command = "next"))
             }
 
             override fun onSkipToPrevious() {
-                glagolClient.send(GlagolPayload(command = "prev"))
+                glagolClient?.send(GlagolPayload(command = "prev"))
             }
 
             override fun onSeekTo(pos: Long) {
                 val intPos = (pos / 1000).toInt()
                 val curState = mediaSession.controller.playbackState
                 seekTime = intPos
-                glagolClient.send(GlagolPayload(
+                glagolClient?.send(GlagolPayload(
                     command = "rewind",
                     position = intPos
                 ))
@@ -143,8 +142,8 @@ class StationControlService : MediaBrowserServiceCompat() {
 
             override fun onCommand(command: String?, extras: Bundle?, cb: ResultReceiver?) {
                 when (command) {
-                    "sendCommand" -> sendText(extras!!.getString("text")!!)
-                    "sendTTS" -> sendText("Повтори за мной ${extras!!.getString("text")!!}")
+                    "sendCommand" -> sendText(extras?.getString("text") ?: return)
+                    "sendTTS" -> sendText("Повтори за мной ${extras?.getString("text") ?: return}")
                     "navUp" -> navigate("up", extras?.getInt("steps"))
                     "navDown" -> navigate("down", extras?.getInt("steps"))
                     "navLeft" -> navigate("left", extras?.getInt("steps"))
@@ -157,21 +156,21 @@ class StationControlService : MediaBrowserServiceCompat() {
                         val payload = GlagolPayload(
                             command = "playMusic",
                             type = "track",
-                            id = extras!!.getString("id")!!
+                            id = extras?.getString("id") ?: return
                         )
                         if (offset != null)
                             payload.offset = offset
 
-                        glagolClient.send(payload)
+                        glagolClient?.send(payload)
                     }
                     "playPlaylist" -> {
-                        glagolClient.send(GlagolPayload(
+                        glagolClient?.send(GlagolPayload(
                             command = "playMusic",
                             type = "playlist",
-                            id = extras!!.getString("id")!!
+                            id = extras?.getString("id") ?: return
                         ))
                     }
-                    "playRadio" -> playRadio(extras!!.getString("id")!!)
+                    "playRadio" -> playRadio(extras?.getString("id") ?: return)
                     "playMyVibe" -> playRadio("user:onyourwave")
                     "playFavs" -> sendText("включи мои любимые")
                     "likeTrack" -> sendText("лайк")
@@ -186,14 +185,14 @@ class StationControlService : MediaBrowserServiceCompat() {
             }
 
             private fun sendText(text: String) {
-                glagolClient.send(GlagolPayload(
+                glagolClient?.send(GlagolPayload(
                     command = "sendText",
                     text = text
                 ))
             }
 
             private fun playRadio(id: String) {
-                glagolClient.send(GlagolPayload(
+                glagolClient?.send(GlagolPayload(
                     command = "playMusic",
                     type = "radio",
                     id = id
@@ -210,10 +209,10 @@ class StationControlService : MediaBrowserServiceCompat() {
                     payload.scrollAmount = "exact"
                     payload.scrollExactValue = steps
                 }
-                glagolClient.send(payload)
+                glagolClient?.send(payload)
             }
             private fun click() {
-                glagolClient.send(GlagolPayload(
+                glagolClient?.send(GlagolPayload(
                     command = "control",
                     action = "click_action"
                 ))
@@ -227,7 +226,7 @@ class StationControlService : MediaBrowserServiceCompat() {
             5
         ) {
             override fun onSetVolumeTo(volume: Int) {
-                glagolClient.send(GlagolPayload(
+                glagolClient?.send(GlagolPayload(
                     command = "setVolume",
                     volume = volume.toFloat() / 10
                 ))
@@ -235,12 +234,13 @@ class StationControlService : MediaBrowserServiceCompat() {
             }
 
             override fun onAdjustVolume(direction: Int) {
-                if (direction != 0) {
-                    glagolClient.send(GlagolPayload(
+                if (direction == 1 || direction == -1) {
+                    val adjusted = (currentVolume + direction).coerceIn(0, 10)
+                    glagolClient?.send(GlagolPayload(
                         command = "setVolume",
-                        volume = (currentVolume + direction).toFloat() / 10
+                        volume = adjusted.toFloat() / 10
                     ))
-                    currentVolume += direction
+                    currentVolume = adjusted
                     waitForVolumeChange = true
                 }
             }
@@ -376,22 +376,19 @@ class StationControlService : MediaBrowserServiceCompat() {
         stateBuilder.addCustomAction("stop", "Stop", R.drawable.round_close_24)
     }
 
-    private fun startConnection() {
-        glagolClient = GlagolClient(speaker)
-        glagolClient.setOnSocketClosedListener {
-            connCloseListener(it)
+    private fun startConnection(client: GlagolClient) {
+        fun disconnected() {
+            android.os.Handler(mainLooper).post {
+                if (glagolClient === client) stopSession()
+            }
         }
-        glagolClient.setOnFailureListener {
-            connCloseListener(it)
-        }
-        glagolClient.start { observer(it) }
-    }
-
-    private fun connCloseListener(closedSpeaker: Speaker) {
-        // If device ID is changed, then it's an expected device change, so keep session alive
-        if (closedSpeaker.id == speaker.id) {
-            // Unexpected connection failure or user decision
-            stopSession()
+        client.setOnSocketClosedListener { disconnected() }
+        client.setOnFailureListener { disconnected() }
+        thread {
+            if (glagolClient !== client) return@thread
+            val result = client.start { if (glagolClient === client) observer(it) }
+            if (glagolClient !== client) client.stop()
+            else if (!result.ok) disconnected()
         }
     }
 
@@ -400,7 +397,8 @@ class StationControlService : MediaBrowserServiceCompat() {
         clientUid: Int,
         rootHints: Bundle?
     ): BrowserRoot {
-        val curDeviceId = rootHints!!.getString(DEVICE_ID)
+        if (rootHints == null || clientUid != applicationInfo.uid) return BrowserRoot(MY_EMPTY_MEDIA_ROOT_ID, null)
+        val curDeviceId = rootHints.getString(DEVICE_ID)
         val curDeviceName = rootHints.getString(DEVICE_NAME)
         val curDevicePlatform = rootHints.getString(DEVICE_PLATFORM)
         if (curDeviceId != deviceId && curDeviceId != null) {
@@ -408,30 +406,17 @@ class StationControlService : MediaBrowserServiceCompat() {
             speaker = QuasarClient.getDeviceById(curDeviceId)
                 ?: return BrowserRoot(MY_EMPTY_MEDIA_ROOT_ID, null)
 
-            thread {
-                if (deviceId != null && this::glagolClient.isInitialized) {
-                    // Switch the device
-                    Log.d(TAG, "Switching device!")
-                    glagolClient.stop()
-                    mediaSession.isActive = false
-                    stopForeground(Service.STOP_FOREGROUND_DETACH)
-
-                    // Reset metadata and vars
-                    mediaMetadataBuilder = MediaMetadataCompat.Builder()
-                    initialFetchingDone = false
-                    coverURL = null
-                    waitForVolumeChange = false
-                    prevWasInvalidDuration = false
-                    wasIdle = false
-                }
-
-                // Check if needs to register callback
-                if (mDNSWorker.deviceExists(curDeviceId)) {
-                    startConnection()
-                } else {
-                    mDNSWorker.addListener(curDeviceId) { startConnection() }
-                }
-            }
+            deviceId?.let { mDNSWorker.removeListener(it) }
+            glagolClient?.stop()
+            val client = GlagolClient(speaker)
+            glagolClient = client
+            mediaMetadataBuilder = MediaMetadataCompat.Builder()
+            initialFetchingDone = false
+            coverURL = null
+            waitForVolumeChange = false
+            prevWasInvalidDuration = false
+            wasIdle = false
+            seekTime = null
 
             // Start MediaSession and go foreground
             val sessionActivityIntent = Intent(this, DeviceActivity::class.java).apply {
@@ -453,6 +438,11 @@ class StationControlService : MediaBrowserServiceCompat() {
             updateNotification()
 
             deviceId = curDeviceId
+            if (mDNSWorker.deviceExists(curDeviceId)) startConnection(client)
+            else mDNSWorker.addListener(curDeviceId) {
+                mDNSWorker.removeListener(curDeviceId)
+                startConnection(client)
+            }
         }
 
         return BrowserRoot(MY_EMPTY_MEDIA_ROOT_ID, null)
@@ -465,6 +455,8 @@ class StationControlService : MediaBrowserServiceCompat() {
         // We don't need any browsing
         result.sendResult(null)
     }
+
+    private val artworkClient = okhttp3.OkHttpClient()
 
     private fun observer(data: StationState) {
         // Check idle
@@ -487,6 +479,8 @@ class StationControlService : MediaBrowserServiceCompat() {
 
             hasPrev = false
             hasNext = false
+            initialFetchingDone = false
+            coverURL = null
             wasIdle = true
             updateNotification()
             return
@@ -597,15 +591,14 @@ class StationControlService : MediaBrowserServiceCompat() {
                         image
                     )
                 } else {
-                    val res = Session.get(curImageURL)
-                    if (res.ok) {
-                        val image = BitmapFactory.decodeStream(res.response!!.body.byteStream())
-                        mediaMetadataBuilder.putBitmap(
-                            MediaMetadataCompat.METADATA_KEY_ALBUM_ART,
-                            image
-                        )
-                        res.response.close()
-                    }
+                    val image = runCatching {
+                        val request = okhttp3.Request.Builder().url(curImageURL).build()
+                        artworkClient.newCall(request).execute().use { response ->
+                            if (response.isSuccessful) BitmapFactory.decodeStream(response.body.byteStream())
+                            else null
+                        }
+                    }.getOrNull()
+                    mediaMetadataBuilder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, image)
                 }
                 coverURL = curImageURL
                 updateMeta = true
@@ -667,6 +660,7 @@ class StationControlService : MediaBrowserServiceCompat() {
 
     private fun stopSession() {
         Log.d(TAG, "stopSession() called!")
+        disconnect()
         stopSelf()
         mediaSession.isActive = false
         mediaSession.release()
@@ -675,7 +669,19 @@ class StationControlService : MediaBrowserServiceCompat() {
         isForeground = false
     }
 
+    private fun disconnect() {
+        deviceId?.let { mDNSWorker.removeListener(it) }
+        val old = glagolClient
+        glagolClient = null
+        old?.stop()
+        deviceId = null
+    }
+
     override fun onDestroy() {
+        if (glagolClient != null) {
+            disconnect()
+            mediaSession.release()
+        }
         Log.d(TAG, "Service is being destroyed")
         super.onDestroy()
     }
