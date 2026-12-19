@@ -14,22 +14,25 @@ class LoginActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_login)
 
-        val authFAQButton = findViewById<Button>(R.id.authFAQButton)
-        val telegramButton = findViewById<Button>(R.id.telegramButton)
-
-        val tokenInvalid = intent.getBooleanExtra(TOKEN_INVALID, false)
-        if (tokenInvalid) {
-            Snackbar.make(
-                findViewById(R.id.loginLayout), getString(R.string.loginXTokenFailed),
-                Snackbar.LENGTH_LONG
-            ).show()
+        findViewById<Button>(R.id.loginYandexButton).setOnClickListener {
+            startActivity(Intent(this, PassportActivity::class.java))
         }
-
-        authFAQButton.setOnClickListener {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://telegra.ph/Avtorizaciya-v-prilozhenii-YNDXRemote-02-04")))
+        findViewById<Button>(R.id.githubButton).setOnClickListener {
+            openLink("https://github.com/SanyaPilot/YNDXRemote")
         }
-        telegramButton.setOnClickListener {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/yndxremote_updates")))
+        findViewById<Button>(R.id.telegramButton).setOnClickListener {
+            openLink("https://t.me/yndxremote_updates")
+        }
+        if (intent.getBooleanExtra(TOKEN_INVALID, false)) {
+            Snackbar.make(findViewById(R.id.loginLayout), R.string.loginXTokenFailed, Snackbar.LENGTH_LONG).show()
+        }
+    }
+
+    private fun openLink(link: String) {
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)))
+        } catch (_: android.content.ActivityNotFoundException) {
+            Snackbar.make(findViewById(R.id.loginLayout), R.string.noBrowser, Snackbar.LENGTH_LONG).show()
         }
     }
 }

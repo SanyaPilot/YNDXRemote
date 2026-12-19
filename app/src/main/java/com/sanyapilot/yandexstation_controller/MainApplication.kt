@@ -19,9 +19,10 @@ MainApplication: Application() {
         Session.init(
             token = xToken,
             cookies = cookies,
-            dumpCallback = {
+            dumpCallback = { tokenValue, cookieValue ->
                 with(sharedPrefs.edit()) {
-                    putString("cookies", it)
+                    putString("xToken", tokenValue)
+                    putString("cookies", cookieValue)
                     apply()
                 }
             }

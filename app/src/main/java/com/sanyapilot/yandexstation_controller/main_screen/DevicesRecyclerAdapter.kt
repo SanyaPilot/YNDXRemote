@@ -97,6 +97,11 @@ class DevicesRecyclerAdapter(
             TitleHolder(view)
         }
     }
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        dataSet.filterIsInstance<Speaker>().forEach { mDNSWorker.removeAllListeners(it.id) }
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+
     override fun onBindViewHolder(viewHolder: RecyclerView.ViewHolder, position: Int) {
 
         if (viewHolder.itemViewType == 0) {
@@ -119,11 +124,11 @@ class DevicesRecyclerAdapter(
 
                 // Device became online
                 mDNSWorker.addListener(curDevice.id) {
-                    activity.runOnUiThread { curViewHolder.goOnline(true) }
+                    activity.runOnUiThread { if (curViewHolder.adapterPosition == position) curViewHolder.goOnline(true) }
                 }
                 // Device is offline again
                 mDNSWorker.addOnLostListener(curDevice.id) {
-                    activity.runOnUiThread { curViewHolder.goOffline(true) }
+                    activity.runOnUiThread { if (curViewHolder.adapterPosition == position) curViewHolder.goOffline(true) }
                 }
 
                 if (mDNSWorker.deviceExists(curDevice.id))

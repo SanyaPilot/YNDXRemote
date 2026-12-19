@@ -6,7 +6,8 @@ import android.annotation.SuppressLint
 import android.util.Log
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.FormBody
@@ -28,9 +29,7 @@ import javax.net.ssl.X509TrustManager
 
 data class LoginResponse(
     val ok: Boolean,
-    val errorId: Errors? = null,
-    val data: TrackIDResponse? = null,
-    val url: String? = null
+    val errorId: Errors? = null
 )
 
 data class RequestResponse(
@@ -40,62 +39,13 @@ data class RequestResponse(
 )
 
 enum class Errors {
-    INVALID_ACCOUNT, INVALID_PASSSWD, INVALID_TOKEN,
-    NEEDS_PHONE_CHALLENGE, TIMEOUT, BAD_REQUEST,
+    INVALID_TOKEN, TIMEOUT, BAD_REQUEST,
     INTERNAL_SERVER_ERROR, CONNECTION_ERROR, UNKNOWN,
-    QR_NOT_LOGGED_IN
+    SESSION_REJECTED
 }
 
 enum class Methods {
     GET, POST, PUT, DELETE
-}
-
-@Serializable
-data class TrackIDResponse (
-    val status: String,
-    val can_register: Boolean? = false,
-    val csrf_token: String? = null,
-    val track_id: String? = null
-)
-
-@Serializable
-data class CommitPasswordResponse (
-    val status: String,
-    val redirect_url: String? = null
-)
-
-@Serializable
-data class LoginQRResponse (
-    val status: String? = null
-)
-
-@Serializable
-data class TokenBySessionIDResponse (
-    val status: String,
-    val access_token: String? = null
-)
-
-@Serializable
-data class AuthXTokenResponse (
-    val status: String,
-    val passport_host: String? = null,
-    val track_id: String? = null
-)
-
-@Serializable
-data class QuasarStorageResponse (
-    val storage: S
-) {
-    @Serializable
-    data class S (
-        val csrfToken2: String,
-        val user: U
-    ) {
-        @Serializable
-        data class U (
-            val uid: String
-        )
-    }
 }
 
 @Serializable
@@ -106,92 +56,74 @@ data class PersistentCookie (
 )
 
 class YandexCookieJar(cookies: List<PersistentCookie>): CookieJar {
-    private var storage = mutableListOf<Cookie>()
+    private val storage = mutableMapOf<Triple<String, String, String>, Cookie>()
 
     init {
-        // Parse cookies
-        for (c in cookies) {
-            val url = HttpUrl.Builder()
-                .scheme("https")
-                .host(c.domain)
-                .encodedPath(c.path)
-                .build()
-            val parsed = Cookie.parse(url, c.cookie)
-            if (parsed != null) {
-                storage.add(parsed)
-            } else {
-                Log.e("YandexCookieJar", "Failed to parse cookie from ${c.domain}!")
+        cookies.forEach { saved ->
+            runCatching {
+                val url = HttpUrl.Builder().scheme("https").host(saved.domain)
+                    .encodedPath(saved.path).build()
+                Cookie.parse(url, saved.cookie)?.let { saveFromResponse(url, listOf(it)) }
             }
         }
     }
 
+    @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-        storage.addAll(cookies)
+        for (cookie in cookies) {
+            val key = Triple(cookie.domain, cookie.path, cookie.name)
+            if (cookie.expiresAt <= System.currentTimeMillis()) storage.remove(key)
+            else storage[key] = cookie
+        }
     }
 
-    override fun loadForRequest(url: HttpUrl): List<Cookie> {
-        val cookiesToSend = mutableListOf<Cookie>()
-        for (cookie in storage){
-            if (cookie.expiresAt < System.currentTimeMillis()) {
-                storage.remove(cookie)
-            } else if (cookie.matches(url)){
-                cookiesToSend.add(cookie)
-            }
-        }
-        return cookiesToSend
+    @Synchronized
+    private fun active(): List<Cookie> {
+        val now = System.currentTimeMillis()
+        storage.values.removeAll { it.expiresAt <= now }
+        return storage.values.toList()
     }
-    fun getYandexCookiesString(): String {
-        var data = ""
-        for (cookie in storage){
-            if (cookie.domain.endsWith("yandex.ru")) {
-                data += "${cookie.name}=${cookie.value}; "
-            }
-        }
-        data.dropLast(2)
-        return data
-    }
-    fun clearCookies() {
-        storage.clear()
-    }
-    fun dumpCookies(): List<PersistentCookie> {
-        val result = mutableListOf<PersistentCookie>()
-        for (cookie in storage) {
-            if (cookie.expiresAt < System.currentTimeMillis()) {
-                storage.remove(cookie)
-                continue
-            }
-            result.add(PersistentCookie(
-                domain = cookie.domain,
-                path = cookie.path,
-                cookie = cookie.toString()
-            ))
-        }
-        return result
-    }
+
+    override fun loadForRequest(url: HttpUrl) =
+        active().filter { it.matches(url) }.sortedByDescending { it.path.length }
+
+    fun getYandexCookiesString() = loadForRequest("https://passport.yandex.ru/".toHttpUrl())
+        .joinToString("; ") { "${it.name}=${it.value}" }
+
+    @Synchronized
+    fun clearCookies() = storage.clear()
+
+    fun dumpCookies() = active().map { PersistentCookie(it.domain, it.path, it.toString()) }
 }
+
+internal fun JsonObject.field(name: String): String? =
+    (get(name) as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
 
 object Session {
     private const val TAG = "QSession"
     private lateinit var cookieJar: YandexCookieJar
-    private lateinit var cookieDumpCallback: (String) -> Unit
+    private lateinit var cookieDumpCallback: (String, String) -> Unit
     private lateinit var client: OkHttpClient
-    private val unsafeClient = getUnsafeOkHttpClient()
-    private lateinit var trackId: String
-    private lateinit var csrf: String
-    private lateinit var _xToken: String
-    val xToken: String get() = _xToken
-
+    private val unsafeClient by lazy { getUnsafeOkHttpClient() }
+    @Volatile private var iotCsrf: String? = null
+    @Volatile private var musicToken: String? = null
+    @Volatile private var xToken: String? = null
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun init(token: String?, cookies: String?, dumpCallback: (String) -> Unit) {
-        token?.let { _xToken = it }
-        cookieJar = if (cookies != null) {
-            val parsed = json.decodeFromString<List<PersistentCookie>>(cookies)
-            YandexCookieJar(parsed)
-        } else {
-            YandexCookieJar(listOf())
-        }
-        client = OkHttpClient.Builder()
+    internal fun init(
+        token: String?,
+        cookies: String?,
+        dumpCallback: (String, String) -> Unit,
+        http: OkHttpClient = OkHttpClient()
+    ) {
+        iotCsrf = null
+        musicToken = null
+        xToken = token
+        val saved = runCatching {
+            json.decodeFromString<List<PersistentCookie>>(cookies ?: "[]")
+        }.getOrDefault(emptyList())
+        cookieJar = YandexCookieJar(saved)
+        client = http.newBuilder()
             .cookieJar(cookieJar)
             .build()
         cookieDumpCallback = dumpCallback
@@ -221,12 +153,14 @@ object Session {
             )
 
             // Install the all-trusting trust manager
-            val sslContext = SSLContext.getInstance("SSL")
+            val sslContext = SSLContext.getInstance("TLS")
             sslContext.init(null, trustAllCerts, SecureRandom())
             // Create an ssl socket factory with our all-trusting manager
             val sslSocketFactory: SSLSocketFactory = sslContext.socketFactory
             return OkHttpClient.Builder()
                 .sslSocketFactory(sslSocketFactory, trustAllCerts[0] as X509TrustManager)
+                .followRedirects(false)
+                .pingInterval(55, java.util.concurrent.TimeUnit.SECONDS)
                 .hostnameVerifier { _, _ -> true }
                 .build()
         } catch (e: Exception) {
@@ -234,174 +168,39 @@ object Session {
         }
     }
 
-    private fun loginUsername(username: String): LoginResponse {
-        try {
-            // Get CSRF token
-            var request = Request.Builder()
-                .url("https://passport.yandex.ru/am?app_platform=android")
-                .build()
+    private inline fun authenticate(block: () -> LoginResponse): LoginResponse = try {
+        block()
+    } catch (e: java.net.SocketTimeoutException) {
+        LoginResponse(false, Errors.TIMEOUT)
+    } catch (e: IOException) {
+        LoginResponse(false, Errors.CONNECTION_ERROR)
+    } catch (e: IllegalArgumentException) {
+        LoginResponse(false, Errors.UNKNOWN)
+    }
 
-            client.newCall(request).execute().use { resp ->
-                if (resp.code != 200) {
-                    return LoginResponse(false, errorId = Errors.UNKNOWN)
-                }
-                val reCSRF = Regex("\"csrf_token\" value=\"([^\"]+)\"")
-                val body = resp.body.string()
-                val reRes = reCSRF.find(body) ?: return LoginResponse(false, errorId = Errors.UNKNOWN)
-                csrf = reRes.value.split('=')[1].removeSurrounding("\"")
-                Log.d(TAG, "CSRF $csrf")
-            }
-
-            // Get track ID
-            val body = FormBody.Builder()
-                .add("csrf_token", csrf)
-                .add("login", username)
-
-            request = Request.Builder()
-                .url("https://passport.yandex.ru/registration-validations/auth/multi_step/start")
-                .post(body.build())
-                .build()
-
-            client.newCall(request).execute().use { resp ->
-                val parsed = json.decodeFromString<TrackIDResponse>(resp.body.string())
-                if (parsed.can_register == true) return LoginResponse(false, Errors.INVALID_ACCOUNT)
-                trackId = parsed.track_id!!
-                Log.d(TAG, "Received track ID $trackId")
-                return LoginResponse(true, data = parsed)
-            }
-        } catch (e: ConnectException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.CONNECTION_ERROR)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.TIMEOUT)
+    private fun postJson(url: String, body: RequestBody): JsonObject {
+        val request = Request.Builder().url(url).post(body)
+        return client.newCall(request.build()).execute().use {
+            require(it.isSuccessful)
+            json.parseToJsonElement(it.body.string()).jsonObject
         }
     }
 
-    fun loginPassword(username: String, password: String): LoginResponse {
-        val res = loginUsername(username)
-        if (!res.ok) {
-            return res
-        }
-        // Try to login with password
-        val body = FormBody.Builder()
-            .add("csrf_token", csrf)
-            .add("track_id", trackId)
-            .add("login", username)
-            .add("password", password)
-            .add("retpath", "https://passport.yandex.ru/am/finish?status=ok&from=Login")
-            .build()
-
-        val request = Request.Builder()
-            .url("https://passport.yandex.ru/registration-validations/auth/multi_step/commit_password")
-            .post(body)
-            .build()
-
-        try {
-            client.newCall(request).execute().use { resp ->
-                val parsed = json.decodeFromString<CommitPasswordResponse>(resp.body.string())
-                if (parsed.status != "ok") {
-                    return LoginResponse(false, Errors.INVALID_PASSSWD)
-                }
-                if (parsed.redirect_url != null) {
-                    return LoginResponse(false, Errors.NEEDS_PHONE_CHALLENGE)
-                }
-            }
-            // Login with cookies
-            return loginCookies()
-        } catch (e: ConnectException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.CONNECTION_ERROR)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.TIMEOUT)
-        }
-    }
-
-    fun requestQRAuth(): LoginResponse {
-        try {
-            // Get CSRF token
-            var request = Request.Builder()
-                .url("https://passport.yandex.ru/am?app_platform=android")
-                .build()
-
-            client.newCall(request).execute().use { resp ->
-                if (resp.code != 200) {
-                    return LoginResponse(false, errorId = Errors.UNKNOWN)
-                }
-                val reCSRF = Regex("\"csrf_token\" value=\"([^\"]+)\"")
-                val body = resp.body.string()
-                val reRes = reCSRF.find(body) ?: return LoginResponse(false, errorId = Errors.UNKNOWN)
-                csrf = reRes.value.split('=')[1].removeSurrounding("\"")
-                Log.d(TAG, "CSRF $csrf")
-            }
-
-            // Get track ID
-            val body = FormBody.Builder()
-                .add("csrf_token", csrf)
-                .add("retpath", "https://passport.yandex.ru/profile")
-                .add("with_code", "1")
-
-            request = Request.Builder()
-                .url("https://passport.yandex.ru/registration-validations/auth/password/submit")
-                .post(body.build())
-                .build()
-
-            client.newCall(request).execute().use { resp ->
-                val parsed = json.decodeFromString<TrackIDResponse>(resp.body.string())
-                if (parsed.can_register == true) return LoginResponse(false, Errors.INVALID_ACCOUNT)
-                csrf = parsed.csrf_token!!
-                trackId = parsed.track_id!!
-                Log.d(TAG, "Received track ID $trackId")
-                return LoginResponse(
-                    true,
-                    url = "https://passport.yandex.ru/auth/magic/code/?track_id=$trackId"
-                )
-            }
-        } catch (e: ConnectException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.CONNECTION_ERROR)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.TIMEOUT)
-        }
-    }
-
-    fun loginQR(): LoginResponse {
-        val body = FormBody.Builder()
-            .add("csrf_token", csrf)
-            .add("track_id", trackId)
-            .build()
-
-        val request = Request.Builder()
-            .url("https://passport.yandex.ru/auth/new/magic/status")
-            .post(body)
-            .build()
-
-        try {
-            client.newCall(request).execute().use { resp ->
-                val parsed = json.decodeFromString<LoginQRResponse>(resp.body.string())
-                if (parsed.status == null) {
-                    // User haven't authorized yet
-                    return LoginResponse(false, Errors.QR_NOT_LOGGED_IN)
-                }
-                else if (parsed.status != "ok") {
-                    return LoginResponse(false, Errors.UNKNOWN)
-                }
-            }
-            // Login with cookies
-            return loginCookies()
-        } catch (e: ConnectException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.CONNECTION_ERROR)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.TIMEOUT)
-        }
+    @Synchronized
+    internal fun finishPassport(session: String): LoginResponse = authenticate {
+        if (session.isBlank() || session.any { it == ';' || it.isWhitespace() })
+            return@authenticate LoginResponse(false, Errors.SESSION_REJECTED)
+        clearAllCookies()
+        val host = "https://passport.yandex.ru/".toHttpUrl()
+        val cookie = Cookie.Builder().name("Session_id").value(session)
+            .domain("yandex.ru").path("/").secure().httpOnly().build()
+        cookieJar.saveFromResponse(host, listOf(cookie))
+        val response = loginCookies()
+        if (!response.ok) cookieJar.clearCookies()
+        response
     }
 
     private fun loginCookies(): LoginResponse {
-        // Logging in with cookies
         val cookieBody = FormBody.Builder()
             .add("client_id", "c0ebe342af7d48fbbbfcf2d2eedb8f9e")
             .add("client_secret", "ad0a908f0aa341a182a37ecd75bc319e")
@@ -415,88 +214,71 @@ object Session {
             .build()
 
         client.newCall(request).execute().use { resp ->
-            val parsed = json.decodeFromString<TokenBySessionIDResponse>(resp.body.string())
-            if (parsed.status == "ok") {
-                _xToken = parsed.access_token!!
-            } else {
-                return LoginResponse(false, Errors.UNKNOWN)
-            }
+            if (!resp.isSuccessful) return LoginResponse(false, Errors.SESSION_REJECTED)
+            xToken = json.parseToJsonElement(resp.body.string()).jsonObject.field("access_token")
+                ?: return LoginResponse(false, Errors.SESSION_REJECTED)
         }
+        xToken?.let { cookieDumpCallback(it, json.encodeToString(cookieJar.dumpCookies())) }
         return LoginResponse(true)
     }
-    private fun loginToken(): LoginResponse {
-        Log.i(TAG, "Start logging with token")
 
-        val body = FormBody.Builder()
-            .add("type", "x-token")
-            .add("retpath", "https://www.yandex.ru")
-            .build()
-
-        var request = Request.Builder()
-            .url("https://mobileproxy.passport.yandex.net/1/bundle/auth/x_token/")
-            .post(body)
-            .addHeader("Ya-Consumer-Authorization", "OAuth $_xToken")
-            .build()
-
-        try {
-            val host: String
-            val trackId: String
-            client.newCall(request).execute().use { resp ->
-                val parsed = json.decodeFromString<AuthXTokenResponse>(resp.body.string())
-                if (parsed.status != "ok") {
-                    return LoginResponse(false, Errors.INVALID_TOKEN)
-                }
-                host = parsed.passport_host!!
-                trackId = parsed.track_id!!
-            }
-
-            val noRedirectClient = client.newBuilder()
-                .followRedirects(false) // override the previous/default settings used by commonClient
-                .followSslRedirects(false)
-                .build()
-
-            request = Request.Builder()
-                .url("$host/auth/session/?track_id=$trackId")
-                .build()
-
-            noRedirectClient.newCall(request).execute()
-            // Save cookies for further auth
-            cookieDumpCallback(json.encodeToString(cookieJar.dumpCookies()))
-            return LoginResponse(true)
-        } catch (e: ConnectException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.CONNECTION_ERROR)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.TIMEOUT)
-        }
-    }
-    private fun refreshCookies(): LoginResponse {
-        if (!this::_xToken.isInitialized) {
-            throw UninitializedPropertyAccessException("xToken is required!")
-        }
-        // Check if cookies are fine
+    @Synchronized
+    private fun loginToken(): LoginResponse = authenticate {
+        val token = xToken ?: return@authenticate LoginResponse(false, Errors.INVALID_TOKEN)
+        val form = FormBody.Builder().add("type", "x-token")
+            .add("retpath", "https://www.yandex.ru").build()
         val request = Request.Builder()
-            .url("https://yandex.ru/quasar?storage=1")
-            .build()
-
-        try {
-            client.newCall(request).execute().use { resp ->
-                val parsed = json.decodeFromString<QuasarStorageResponse>(resp.body.string())
-                if (parsed.storage.user.uid != "") {
-                    Log.i(TAG, "Cookies OK")
-                    return LoginResponse(true)
-                }
-                Log.i(TAG, "Logging in via x-token!")
-                return loginToken()
-            }
-        } catch (e: ConnectException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.CONNECTION_ERROR)
-        } catch (e: IOException) {
-            Log.e(TAG, "Error performing request!\n${e.message}")
-            return LoginResponse(false, Errors.TIMEOUT)
+            .url("https://mobileproxy.passport.yandex.net/1/bundle/auth/x_token/")
+            .post(form).header("Ya-Consumer-Authorization", "OAuth $token").build()
+        val data = client.newCall(request).execute().use {
+            if (it.code >= 500) return@authenticate LoginResponse(false, Errors.INTERNAL_SERVER_ERROR)
+            json.parseToJsonElement(it.body.string()).jsonObject
         }
+        if (data.field("status") != "ok") return@authenticate LoginResponse(false, Errors.INVALID_TOKEN)
+        val host = requireNotNull(data.field("passport_host")).toHttpUrl()
+        require(host.isHttps && host.host in setOf("passport.yandex.ru", "passport.yandex.com", "passport.yandex.kz", "passport.yandex.by", "passport.yandex.com.tr"))
+        val url = host.newBuilder().encodedPath("/auth/session/")
+            .addQueryParameter("track_id", requireNotNull(data.field("track_id"))).build()
+        client.newBuilder().followRedirects(false).build()
+            .newCall(Request.Builder().url(url).build()).execute().use {
+                if (it.header("Location")?.contains("/auth/finish") != true)
+                    return@authenticate LoginResponse(false, Errors.INVALID_TOKEN)
+            }
+        iotCsrf = null
+        xToken?.let { cookieDumpCallback(it, json.encodeToString(cookieJar.dumpCookies())) }
+        LoginResponse(true)
+    }
+
+    @Synchronized
+    fun glagolToken(speaker: Speaker): String? {
+        val token = xToken ?: return null
+        val url = "https://quasar.yandex.net/glagol/token".toHttpUrl().newBuilder()
+            .addQueryParameter("device_id", speaker.id)
+            .addQueryParameter("platform", speaker.platform).build()
+        try {
+            repeat(2) {
+                if (musicToken == null) {
+                    val form = FormBody.Builder()
+                        .add("client_id", "23cabbbdc6cd418abb4b39c32c41195d")
+                        .add("client_secret", "53bc75238f0c4d08a118e51fe9203300")
+                        .add("grant_type", "x-token").add("access_token", token).build()
+                    musicToken = postJson("https://oauth.mobile.yandex.net/1/token", form)
+                        .field("access_token") ?: return null
+                }
+                val request = Request.Builder().url(url)
+                    .header("Authorization", "OAuth $musicToken").build()
+                client.newCall(request).execute().use { response ->
+                    if (response.code == 403 || response.code == 401) musicToken = null
+                    else if (!response.isSuccessful) return null
+                    else return json.parseToJsonElement(response.body.string()).jsonObject.field("token")
+                }
+            }
+        } catch (_: IOException) {
+            return null
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        return null
     }
 
     fun get(url: String): RequestResponse {
@@ -511,41 +293,34 @@ object Session {
     fun delete(url: String): RequestResponse {
         return doRequest(Methods.DELETE, url)
     }
-    fun wsConnect(url: String, listener: WebSocketListener) {
+    internal fun wsConnect(device: LocalDevice, listener: WebSocketListener): okhttp3.WebSocket {
+        // Only the station discovered by Android NSD uses self-signed TLS.
+        val address = java.net.InetAddress.getByName(device.host)
+        require(address.isSiteLocalAddress || address.isLinkLocalAddress ||
+            (address.address.size == 16 && (address.address[0].toInt() and 0xfe) == 0xfc))
+        val host = if (':' in device.host) "[${device.host}]" else device.host
         val request = Request.Builder()
-            .url(url)
+            .url("wss://$host:${device.port}")
             .build()
 
-        unsafeClient.newWebSocket(request, listener)
+        return unsafeClient.newWebSocket(request, listener)
     }
     private fun doRequest(method: Methods, url: String, body: RequestBody? = null, retry: Int = 2): RequestResponse {
         val request = Request.Builder()
             .url(url)
 
-        Log.d(TAG, "$method $url")
 
-        // All except get requires CSRF token
         if (method != Methods.GET) {
-            if (!this::csrf.isInitialized) {
-                Log.d(TAG, "Updating CSRF...")
-                val requestCSRF = Request.Builder()
-                    .url("https://yandex.ru/quasar?storage=1")
-                    .build()
-
-                try {
-                    client.newCall(requestCSRF).execute().use { resp ->
-                        val parsed = json.decodeFromString<QuasarStorageResponse>(resp.body.string())
-                        csrf = parsed.storage.csrfToken2
-                    }
-                } catch (e: ConnectException) {
-                    Log.e(TAG, "Error performing request!\n${e.message}")
-                    return RequestResponse(false, Errors.CONNECTION_ERROR, null)
-                } catch (e: IOException) {
-                    Log.e(TAG, "Error performing request!\n${e.message}")
-                    return RequestResponse(false, Errors.TIMEOUT, null)
-                }
+            val csrf = iotCsrf ?: try {
+                val page = Request.Builder().url("https://yandex.ru/iot").build()
+                client.newCall(page).execute().use {
+                    Regex(""""csrfToken2"\s*:\s*"([^"]+)"""").find(it.body.string())?.groupValues?.get(1)
+                }?.also { iotCsrf = it }
+            } catch (_: IOException) {
+                return RequestResponse(false, Errors.CONNECTION_ERROR, null)
             }
-            request.addHeader("x-csrf-token", csrf)
+            if (csrf == null) return RequestResponse(false, Errors.UNKNOWN, null)
+            request.header("x-csrf-token", csrf)
         }
 
         when (method) {
@@ -557,28 +332,25 @@ object Session {
 
         try {
             val resp = client.newCall(request.build()).execute()
-            if (resp.code != 200) {
-                Log.w(TAG, "Error while performing request to URL $url!\nCode: ${resp.code}")
+            if (resp.isSuccessful) return RequestResponse(true, response = resp)
+            if (resp.code == 401 && retry > 0) {
+                resp.close()
+                val login = loginToken()
+                if (!login.ok) return RequestResponse(false, login.errorId, null)
+                return doRequest(method, url, body, retry = 0)
             }
-            return when (resp.code) {
-                400 -> {
-                    // Invalid device?
-                    RequestResponse(false, Errors.BAD_REQUEST, resp)
-                }
-                401 -> {
-                    if (retry > 0) {
-                        // Cookies are dead, refreshing
-                        refreshCookies()
-                        doRequest(method, url, body, retry = retry - 1)
-                    } else {
-                        RequestResponse(false, Errors.INVALID_TOKEN, resp)
-                    }
-                }
-                500 -> {
-                    RequestResponse(false, Errors.INTERNAL_SERVER_ERROR, resp)
-                }
-                else -> RequestResponse(true, response = resp)
+            if (resp.code == 403 && method != Methods.GET && retry > 0) {
+                resp.close()
+                iotCsrf = null
+                return doRequest(method, url, body, retry - 1)
             }
+            val error = when (resp.code) {
+                400 -> Errors.BAD_REQUEST
+                401 -> Errors.INVALID_TOKEN
+                in 500..599 -> Errors.INTERNAL_SERVER_ERROR
+                else -> Errors.UNKNOWN
+            }
+            return RequestResponse(false, error, resp)
         } catch (e: ConnectException) {
             Log.e(TAG, "Error performing request!\n${e.message}")
             return RequestResponse(false, Errors.CONNECTION_ERROR, null)
@@ -588,6 +360,9 @@ object Session {
         }
     }
     fun clearAllCookies() {
+        xToken = null
+        musicToken = null
+        iotCsrf = null
         cookieJar.clearCookies()
     }
 }

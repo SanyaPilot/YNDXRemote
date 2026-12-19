@@ -85,6 +85,11 @@ val stationConfigs = mapOf(
         name = R.string.station_midi,
         icon = R.drawable.station_midi
     ),
+    "orion" to StationConfig(R.string.station_3, R.drawable.station_2),
+    "bergamot" to StationConfig(R.string.station_mini3, R.drawable.station_mini2),
+    "pickle" to StationConfig(R.string.station_mini3_pro, R.drawable.station_mini2),
+    "plum" to StationConfig(R.string.station_lite2, R.drawable.station_lite),
+    "mango" to StationConfig(R.string.station_street, R.drawable.station_unknown),
     "chiron" to StationConfig(
         name = R.string.station_duo_max,
         icon = R.drawable.station_duo_max

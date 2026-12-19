@@ -104,7 +104,7 @@ class DeviceActivity : AppCompatActivity() {
 
     private var controllerCallback = object : MediaControllerCompat.Callback() {
         override fun onMetadataChanged(metadata: MediaMetadataCompat?) {
-            updateUIonMetadataChange(metadata!!)
+            metadata?.let { updateUIonMetadataChange(it) }
         }
 
         override fun onShuffleModeChanged(shuffleMode: Int) {
@@ -112,7 +112,8 @@ class DeviceActivity : AppCompatActivity() {
         }
 
         override fun onPlaybackStateChanged(state: PlaybackStateCompat?) {
-            viewModel.isPlaying.value = (state!!.state == PlaybackStateCompat.STATE_PLAYING)
+            if (state == null) return
+            viewModel.isPlaying.value = (state.state == PlaybackStateCompat.STATE_PLAYING)
             viewModel.hasNext.value = PlaybackStateCompat.ACTION_SKIP_TO_NEXT and state.actions == PlaybackStateCompat.ACTION_SKIP_TO_NEXT
             viewModel.hasPrev.value = PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS and state.actions == PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS
         }
@@ -127,7 +128,7 @@ class DeviceActivity : AppCompatActivity() {
         // Bad way to detect idle state
         val title = metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE)
         val subtitle = metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST)
-        val idle = ((title == getString(R.string.fetchingData) || title == getString(R.string.idle)) && subtitle == intent.getStringExtra("deviceName"))
+        val idle = ((title == getString(R.string.fetchingData) || title == getString(R.string.idle)) && subtitle == deviceName)
         viewModel.playerActive.value = !idle
         if (idle) {
             viewModel.shuffleSupported.value = false
@@ -498,6 +499,11 @@ class DeviceActivity : AppCompatActivity() {
             MediaControllerCompat.getMediaController(this)?.unregisterCallback(controllerCallback)
             mediaBrowser.disconnect()
         }
+    }
+
+    override fun onDestroy() {
+        if (this::deviceId.isInitialized) mDNSWorker.removeAllListeners(deviceId)
+        super.onDestroy()
     }
 
     override fun onSupportNavigateUp(): Boolean {

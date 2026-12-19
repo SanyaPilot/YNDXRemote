@@ -25,7 +25,9 @@ import com.sanyapilot.yandexstation_controller.misc.StationConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.TimeZone
-import kotlin.concurrent.thread
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.launch
 import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
@@ -79,6 +81,13 @@ data class DNDTime(
     val hour: Int,
     val minute: Int
 )
+
+internal fun parseDndTime(value: String): DNDTime? {
+    val parts = value.split(':')
+    val hour = parts.firstOrNull()?.toIntOrNull()?.takeIf { it in 0..23 } ?: return null
+    val minute = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..59 } ?: return null
+    return DNDTime(hour, minute)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 class SettingsViewModel(
@@ -148,12 +157,33 @@ class SettingsViewModel(
     val proximityGestures: StateFlow<Boolean>
         get() = _proximityGestures
 
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+
+    override fun onCleared() {
+        worker.close()
+        super.onCleared()
+    }
+
+    private fun change(block: () -> Unit) {
+        viewModelScope.launch(worker) {
+            if (!this@SettingsViewModel::configVersion.isInitialized) {
+                _netStatus.value = NetStatus(false, SettingsErrors.UNKNOWN)
+                return@launch
+            }
+            _netStatus.value = NetStatus(true)
+            block()
+        }
+    }
+
     init {
         // For preview
         updateEQValues(_rawEQValues)
 
-        thread {
-            val device = QuasarClient.getDeviceById(deviceId)!!
+        viewModelScope.launch(worker) {
+            val device = QuasarClient.getDeviceById(deviceId) ?: run {
+                _netStatus.value = NetStatus(false, SettingsErrors.NOT_LINKED)
+                return@launch
+            }
             _deviceName.value = device.name
             deviceSmartHomeId = device.smartHomeId
             refreshConfig()
@@ -163,16 +193,16 @@ class SettingsViewModel(
     private fun refreshConfig() {
         // Fetch all current data
         val res = QuasarClient.getDeviceConfig(deviceSmartHomeId)
-        if (!res.ok || res.data!!.quasar_config == null) {
+        if (!res.ok || res.data?.quasar_config == null || res.data.quasar_config_version == null) {
             res.errorData?.let { _errorData.value = it }
             _netStatus.value = NetStatus(false, res.error)
             return
         }
 
-        val quasarConfig = res.data.quasar_config!!
+        val quasarConfig = res.data.quasar_config
         // Initially fill the payload
         outPayload = quasarConfig
-        configVersion = res.data.quasar_config_version!!
+        configVersion = res.data.quasar_config_version
 
         // Screensavers (only for supported devices)
         if (deviceConfig.supportsScreenSaver) {
@@ -185,8 +215,8 @@ class SettingsViewModel(
         // EQ
         val eqConfig = quasarConfig.equalizer
         if (eqConfig != null) {
-            for (i in 0..4) {
-                _rawEQValues[i] = eqConfig.bands[i].gain
+            for ((i, band) in eqConfig.bands.take(5).withIndex()) {
+                _rawEQValues[i] = band.gain
             }
             updateEQValues(_rawEQValues)
         }
@@ -195,10 +225,8 @@ class SettingsViewModel(
         val dndConfig = quasarConfig.dndMode
         if (dndConfig != null) {
             _dndEnabled.value = dndConfig.enabled
-            val start = dndConfig.starts.slice(0..4).split(":")
-            val stop = dndConfig.ends.slice(0..4).split(":")
-            _dndStartValue.value = DNDTime(start[0].toInt(), start[1].toInt())
-            _dndStopValue.value = DNDTime(stop[0].toInt(), stop[1].toInt())
+            parseDndTime(dndConfig.starts)?.let { _dndStartValue.value = it }
+            parseDndTime(dndConfig.ends)?.let { _dndStopValue.value = it }
         }
 
         // Specific for devices with a LED screen
@@ -228,13 +256,11 @@ class SettingsViewModel(
         }
     }
 
-    private fun sendPayload(retry: Int = 2): ReqResult<ConfigUpdateResponse> {
+    private fun sendPayload(): ReqResult<ConfigUpdateResponse> {
         val res = QuasarClient.updateDeviceConfig(deviceSmartHomeId, outPayload, configVersion)
-        if (res.error == SettingsErrors.INVALID_CONFIG_VERSION && retry > 0) {
-            // Config was updated from elsewhere, sync and try again
-            Log.d(TAG, "Invalid config version! Refreshing...")
+        if (!res.ok) {
+            // Discard the failed edit. Never overwrite another client's changes on conflict.
             refreshConfig()
-            return sendPayload(retry - 1)
         } else if (res.data?.version != null) {
             configVersion = res.data.version
         }
@@ -263,7 +289,7 @@ class SettingsViewModel(
     }
 
     fun toggleSSType() {
-        thread {
+        change {
             outPayload.screenSaverConfig = ScreenSaverConfig(if (_ssImages.value) "VIDEO" else "IMAGE")
             val res = sendPayload()
             if (!res.ok) {
@@ -275,7 +301,7 @@ class SettingsViewModel(
     }
 
     fun unlinkDevice() {
-        thread {
+        change {
             val res = QuasarClient.unlinkDevice(deviceSmartHomeId)
             if (res.ok) {
                 // Stop service and finish activity
@@ -288,7 +314,7 @@ class SettingsViewModel(
     }
 
     fun updateDeviceName(name: String) {
-        thread {
+        change {
             val res = QuasarClient.renameDevice(deviceSmartHomeId, name, _deviceName.value)
             if (res.ok) {
                 _deviceName.value = name
@@ -314,22 +340,16 @@ class SettingsViewModel(
         return res
     }
     fun updateEQBand(id: Int, value: Float) {
-        thread {
-            _rawEQValues[id] = value
-            if (outPayload.equalizer == null) {
-                outPayload.equalizer = EqualizerConfig(
-                    enabled = true,
-                    smartEnabled = false,
-                    active_preset_id = "custom",
-                    bands = genEQBandsPayload(),
-                    custom_preset_bands = mutableListOf(0f, 0f, 0f, 0f, 0f)
-                )
-            }
-            outPayload.equalizer!!.bands[id].gain = value
-            outPayload.equalizer!!.custom_preset_bands?.set(id, value)
-
+        change {
+            if (id !in _rawEQValues.indices) return@change
+            val values = _rawEQValues.toMutableList().apply { set(id, value) }
+            outPayload.equalizer = EqualizerConfig(
+                enabled = true, smartEnabled = false, active_preset_id = "custom",
+                bands = genEQBandsPayload(values), custom_preset_bands = values
+            )
             val res = sendPayload()
             if (res.ok) {
+                _rawEQValues = values
                 updateEQValues(_rawEQValues)
             } else {
                 _netStatus.value = NetStatus(false, res.error)
@@ -337,7 +357,7 @@ class SettingsViewModel(
         }
     }
     fun updateAllEQ(data: List<Float>) {
-        thread {
+        change {
             outPayload.equalizer = EqualizerConfig(
                 enabled = true,
                 smartEnabled = false,
@@ -359,10 +379,7 @@ class SettingsViewModel(
         start: DNDTime = _dndStartValue.value,
         stop: DNDTime = _dndStopValue.value
     ): DNDModeConfig {
-        val tz = TimeZone.getDefault()
-        val suffix = (if (tz.rawOffset > 0) "+" else "-") +
-                (tz.rawOffset / (1000 * 60 * 60)).absoluteValue
-                    .toString().padStart(2, '0') + "00"
+        val suffix = java.text.SimpleDateFormat("Z", java.util.Locale.ROOT).format(java.util.Date())
         return DNDModeConfig(
             enabled = _dndEnabled.value,
             starts = start.hour.toString().padStart(2, '0') + ":" +
@@ -372,7 +389,7 @@ class SettingsViewModel(
         )
     }
     fun toggleDND() {
-        thread {
+        change {
             if (outPayload.dndMode == null) {
                 outPayload.dndMode = genDNDPayload()
             }
@@ -386,7 +403,7 @@ class SettingsViewModel(
         }
     }
     fun setDNDValues(start: TimePickerState, stop: TimePickerState) {
-        thread {
+        change {
             val startDNDTime = DNDTime(start.hour, start.minute)
             val stopDNDTime = DNDTime(stop.hour, stop.minute)
             outPayload.dndMode = genDNDPayload(
@@ -424,11 +441,9 @@ class SettingsViewModel(
         )
     }
     fun setVisPreset(name: String) {
-        thread {
-            if (outPayload.led == null) {
-                outPayload.led = genLEDConfig()
-            }
-            outPayload.led!!.music_equalizer_visualization!!.style = name
+        change {
+            outPayload.led = genLEDConfig()
+            outPayload.led?.music_equalizer_visualization?.style = name
             val res = sendPayload()
             if (res.ok) {
                 _visPresetName.value = name
@@ -438,11 +453,9 @@ class SettingsViewModel(
         }
     }
     fun toggleVisRandom() {
-        thread {
-            if (outPayload.led == null) {
-                outPayload.led = genLEDConfig()
-            }
-            outPayload.led!!.music_equalizer_visualization!!.auto = !outPayload.led!!.music_equalizer_visualization!!.auto
+        change {
+            outPayload.led = genLEDConfig()
+            outPayload.led?.music_equalizer_visualization?.auto = !_visRandomEnabled.value
             val res = sendPayload()
             if (res.ok) {
                 _visRandomEnabled.value = !_visRandomEnabled.value
@@ -452,11 +465,9 @@ class SettingsViewModel(
         }
     }
     fun setClockType(type: String) {
-        thread {
-            if (outPayload.led == null) {
-                outPayload.led = genLEDConfig()
-            }
-            outPayload.led!!.time_visualization!!.size = type
+        change {
+            outPayload.led = genLEDConfig()
+            outPayload.led?.time_visualization?.size = type
             val res = sendPayload()
             if (res.ok) {
                 _clockType.value = type
@@ -466,11 +477,9 @@ class SettingsViewModel(
         }
     }
     fun toggleLEDIdleAnimation() {
-        thread {
-            if (outPayload.led == null) {
-                outPayload.led = genLEDConfig()
-            }
-            outPayload.led!!.idle_animation = !outPayload.led!!.idle_animation!!
+        change {
+            outPayload.led = genLEDConfig()
+            outPayload.led?.idle_animation = !_ledIdleAnimationEnabled.value
             val res = sendPayload()
             if (res.ok) {
                 _ledIdleAnimationEnabled.value = !_ledIdleAnimationEnabled.value
@@ -480,11 +489,9 @@ class SettingsViewModel(
         }
     }
     fun toggleAutoBrightness() {
-        thread {
-            if (outPayload.led == null) {
-                outPayload.led = genLEDConfig()
-            }
-            outPayload.led!!.brightness!!.auto = !outPayload.led!!.brightness!!.auto
+        change {
+            outPayload.led = genLEDConfig()
+            outPayload.led?.brightness?.auto = !_screenAutoBrightness.value
             val res = sendPayload()
             if (res.ok) {
                 _screenAutoBrightness.value = !_screenAutoBrightness.value
@@ -494,12 +501,10 @@ class SettingsViewModel(
         }
     }
     fun updateScreenBrightness(level: Float) {
-        thread {
-            if (outPayload.led == null) {
-                outPayload.led = genLEDConfig()
-            }
+        change {
+            outPayload.led = genLEDConfig()
             val roundedLevel = (level * 100).roundToInt() / 100f
-            outPayload.led!!.brightness!!.value = roundedLevel
+            outPayload.led?.brightness?.value = roundedLevel
             val res = sendPayload()
             if (res.ok) {
                 _screenBrightness.value = roundedLevel
@@ -510,7 +515,7 @@ class SettingsViewModel(
     }
 
     fun toggleProximityGestures() {
-        thread {
+        change {
             outPayload.tof = !_proximityGestures.value
             val res = sendPayload()
             if (res.ok) {

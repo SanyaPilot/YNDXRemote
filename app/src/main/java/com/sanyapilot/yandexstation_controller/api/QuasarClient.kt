@@ -2,6 +2,7 @@
 
 package com.sanyapilot.yandexstation_controller.api
 import android.util.Log
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -16,36 +17,43 @@ data class DevicesResponse(
 
 @Serializable
 data class QuasarHousehold (
-    val name: String,
-    val rooms: List<QuasarRoom>,
-    val all: List<QuasarDevice>,
-    val sharing_info: QuasarHouseholdSharingInfo? = null
-)
-
-@Serializable
-data class QuasarHouseholdSharingInfo (
-    val owner_id: Int
-)
-
-@Serializable
-data class QuasarRoom (
-    val name: String,
-    val items: List<QuasarDevice>,
+    val all: List<QuasarDevice> = emptyList(),
+    val sharing_info: kotlinx.serialization.json.JsonElement? = null
 )
 
 @Serializable
 data class QuasarDevice (
-    val id: String,
-    val name: String,
-    val type: String,
+    val id: String = "",
+    val name: String = "",
+    val type: String = "",
     val quasar_info: QuasarInfo? = null,
 )
 
 @Serializable
 data class QuasarInfo (
-    val device_id: String,
-    val platform: String
-)
+    val device_id: String? = null,
+    val platform: String? = null
+) {
+    fun valid() = !device_id.isNullOrBlank() && !platform.isNullOrBlank()
+}
+
+@Serializable
+private data class DeviceDetails(val quasar_info: QuasarInfo? = null)
+
+internal fun DevicesResponse.speakers(lookup: (String) -> QuasarInfo?): List<Speaker> {
+    val result = linkedMapOf<String, Speaker>()
+    for (house in households) {
+        if (house.sharing_info != null && house.sharing_info !is kotlinx.serialization.json.JsonNull) continue
+        for (device in house.all) {
+            if (!device.type.startsWith("devices.types.smart_speaker") || device.id.isBlank()) continue
+            val info = device.quasar_info?.takeIf { it.valid() } ?: lookup(device.id) ?: continue
+            val id = info.device_id?.takeIf { it.isNotBlank() } ?: continue
+            val platform = info.platform?.takeIf { it.isNotBlank() } ?: continue
+            result[id] = Speaker(id, device.id, device.name.ifBlank { platform }, platform)
+        }
+    }
+    return result.values.toList()
+}
 
 @Serializable
 data class Speaker(
@@ -182,13 +190,14 @@ val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
 object QuasarClient {
     const val TAG = "QuasarClient"
-    private var devices = mutableListOf<Speaker>()
-    private val json = Json { ignoreUnknownKeys = true }
+    @Volatile private var devices: List<Speaker> = emptyList()
+    private val json = Json { ignoreUnknownKeys = true; coerceInputValues = true }
 
     fun fetchDevices(): RequestResponse {
         val result = Session.get("$QUASAR_IOT_V3_BACKEND_URL/devices")
         if (!result.ok || result.response == null) {
-            return result
+            result.response?.close()
+            return result.copy(response = null)
         }
         val parsed: DevicesResponse
         try {
@@ -199,24 +208,25 @@ object QuasarClient {
             return RequestResponse(ok = false, errorId = Errors.INTERNAL_SERVER_ERROR, response = null)
         }
 
-        devices.clear()
-        for (house in parsed.households) {
-            if (house.sharing_info != null){
-                continue
-            }
-            for (device in house.all) {
-                if (device.type.startsWith("devices.types.smart_speaker") && device.quasar_info != null) {
-                    devices.add(Speaker(
-                        id = device.quasar_info.device_id,
-                        smartHomeId = device.id,
-                        name = device.name,
-                        platform = device.quasar_info.platform
-                    ))
-                }
+        var lookupError: Errors? = null
+        val speakers = parsed.speakers { id ->
+            val url = QUASAR_IOT_BACKEND_URL.toHttpUrl().newBuilder()
+                .addPathSegment("devices").addPathSegment(id).addPathSegment("configuration").build()
+            val details = Session.get(url.toString())
+            if (!details.ok) lookupError = details.errorId
+            details.response?.use {
+                if (!details.ok) null
+                else runCatching { json.decodeFromString<DeviceDetails>(it.body.string()).quasar_info }
+                    .getOrNull()
             }
         }
-        return result
+        if (speakers.isEmpty() && lookupError != null) return RequestResponse(false, lookupError, null)
+        devices = speakers
+        return RequestResponse(true, response = null)
     }
+
+    fun clearDevices() { devices = emptyList() }
+
     fun getDevices(): List<Speaker> = devices
 
     fun getDeviceById(deviceId: String): Speaker? {
